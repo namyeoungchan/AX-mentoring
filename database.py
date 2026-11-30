@@ -1102,6 +1102,18 @@ async def get_peer_evaluations(round_id: int) -> list[dict]:
             return [dict(r) for r in await cur.fetchall()]
 
 
+async def get_peer_evaluation(round_id: int, evaluator_id: str, target_id: str) -> dict | None:
+    """평가자가 특정 대상자에게 남긴 평가 한 건(수정 화면 채우기용)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            "SELECT * FROM peer_evaluations WHERE round_id = ? AND evaluator_id = ? AND target_id = ?",
+            (round_id, evaluator_id, target_id),
+        ) as cur:
+            row = await cur.fetchone()
+            return dict(row) if row else None
+
+
 async def get_evaluated_target_ids(round_id: int, evaluator_id: str) -> set[str]:
     """특정 평가자가 이미 평가를 마친 대상자 ID 집합."""
     async with aiosqlite.connect(DB_PATH) as db:

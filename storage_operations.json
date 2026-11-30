@@ -9,6 +9,6 @@
     "get_blocked_weekdays", "is_qa_alerted", "get_onboarding", "get_assignments",
     "get_assignment", "get_assignment_delete_preview", "get_submissions", "get_submission", "get_team_assignments_due_on",
     "is_assignment_reminder_sent", "get_assignment_panel", "get_active_peer_round",
-    "get_peer_round", "get_peer_evaluations", "get_evaluated_target_ids"
+    "get_peer_round", "get_peer_evaluations", "get_peer_evaluation", "get_evaluated_target_ids"
   ]
 }
