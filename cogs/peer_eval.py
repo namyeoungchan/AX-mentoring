@@ -9,6 +9,7 @@ from workspace_context import WorkspaceView, WorkspaceModal
 - 팀 판별: 닉네임 괄호/언더바 안의 팀 번호로 자동 인식 — 예) 송승현(3팀), 남영찬_팀3, 팀3
 - 대시보드에는 팀별 '완료율'만 공개하며 점수는 관리자만 확인한다.
 """
+import asyncio
 import io
 import logging
 import re
@@ -227,6 +228,30 @@ async def refresh_panel(bot: commands.Bot) -> bool:
     except (discord.NotFound, discord.HTTPException) as e:
         log.warning("Peer-eval panel refresh failed: %s", e)
         return False
+
+
+# 저장마다 진행판을 고치면 동시 저장이 한 줄로 밀리고 Discord 수정 속도 제한에 걸린다.
+# 몇 초 동안의 저장을 모아 진행판을 한 번만 갱신한다.
+PANEL_REFRESH_DELAY = 15
+_panel_refresh: dict[int, asyncio.Task] = {}
+
+
+def schedule_panel_refresh(bot: commands.Bot) -> None:
+    guild_id = config.current().GUILD_ID
+    pending = _panel_refresh.get(guild_id)
+    if pending and not pending.done():
+        return
+
+    async def run() -> None:
+        await asyncio.sleep(PANEL_REFRESH_DELAY)
+        _panel_refresh.pop(guild_id, None)  # 갱신 중 들어온 저장은 다음 갱신이 반영
+        try:
+            await refresh_panel(bot)
+        except Exception as error:
+            log.warning("Peer-eval panel refresh failed (%s)", type(error).__name__)
+
+    # create_task는 현재 워크스페이스 컨텍스트를 복사하므로 갱신도 같은 서버 설정을 쓴다.
+    _panel_refresh[guild_id] = asyncio.create_task(run())
 
 
 # ── 게시 헬퍼 (진행판 · 팀 채널 패널) ───────────────────────────────────────────
@@ -515,28 +540,46 @@ class EvalStepView(WorkspaceView):
         scores = (self.scores[0], self.scores[1], self.scores[2], self.scores[3])
 
         if not self.test:
-            round_row = await database.get_peer_round(self.round_id)
-            if not round_row or not round_row["is_active"]:
-                await interaction.response.edit_message(
-                    content="이 비밀평가는 마감되었습니다.", embed=None, view=None
+            # Discord는 3초 안에 응답해야 하므로 화면부터 바꾸고 저장한다.
+            saving = self.embed()
+            saving.title = f"저장 중… — {self.target.display_name}"
+            await interaction.response.edit_message(embed=saving, view=None)
+            try:
+                round_row = await database.get_peer_round(self.round_id)
+                if not round_row or not round_row["is_active"]:
+                    await interaction.edit_original_response(
+                        content="이 비밀평가는 마감되었습니다.", embed=None, view=None
+                    )
+                    return
+                await database.save_peer_evaluation(
+                    round_id=self.round_id,
+                    team=self.team,
+                    evaluator_id=str(interaction.user.id),
+                    target_id=str(self.target.id),
+                    target_name=self.target.display_name,
+                    scores=scores,  # type: ignore[arg-type]
+                    comment=self.comment,
                 )
+            except Exception as error:
+                log.warning("Peer evaluation save failed (%s)", type(error).__name__)
+                failed = self.embed()
+                failed.add_field(name="⚠️ 저장하지 못했습니다",
+                                 value="잠시 후 **[✅ 저장]**을 다시 눌러 주세요. 입력한 점수와 코멘트는 그대로 있습니다.",
+                                 inline=False)
+                await interaction.edit_original_response(embed=failed, view=self)
                 return
-            await database.save_peer_evaluation(
-                round_id=self.round_id,
-                team=self.team,
-                evaluator_id=str(interaction.user.id),
-                target_id=str(self.target.id),
-                target_name=self.target.display_name,
-                scores=scores,  # type: ignore[arg-type]
-                comment=self.comment,
-            )
-            await refresh_panel(self.bot)
+            schedule_panel_refresh(self.bot)
 
         # 허브로 복귀(진행률 갱신)
-        await render_hub(interaction, self.bot, self.round_id, self.team,
-                         self.member, self.teammates, self.test, edit=True,
-                         flash=f"✅ **{self.target.display_name}** 평가 저장됨"
-                         if not self.test else "🧪 테스트 입력은 저장되지 않았습니다")
+        flash = (f"✅ **{self.target.display_name}** 평가 저장됨"
+                 if not self.test else "🧪 테스트 입력은 저장되지 않았습니다")
+        try:
+            await render_hub(interaction, self.bot, self.round_id, self.team,
+                             self.member, self.teammates, self.test, edit=True, flash=flash)
+        except Exception as error:
+            log.warning("Peer-eval hub reload failed (%s)", type(error).__name__)
+            await interaction.edit_original_response(
+                content=f"{flash}\n목록을 다시 보려면 **[✍️ 평가하기]**를 눌러 주세요.", embed=None, view=None)
 
 
 class EvalHubView(WorkspaceView):
@@ -623,23 +666,29 @@ class EvalHubView(WorkspaceView):
         if target is None:
             await interaction.response.send_message("대상 팀원을 찾을 수 없습니다.", ephemeral=True)
             return
-        if not self.test:
-            round_row = await database.get_peer_round(self.round_id)
-            if not round_row or not round_row["is_active"]:
-                await interaction.response.edit_message(
-                    content="이 비밀평가는 마감되었습니다.", embed=None, view=None)
-                return
         existing = None
         if not self.test:
-            evals = await database.get_peer_evaluations(self.round_id)
-            existing = next(
-                (e for e in evals
-                 if e["evaluator_id"] == str(interaction.user.id) and e["target_id"] == target_id),
-                None,
-            )
+            await interaction.response.defer()
+            try:
+                round_row = await database.get_peer_round(self.round_id)
+                if not round_row or not round_row["is_active"]:
+                    await interaction.edit_original_response(
+                        content="이 비밀평가는 마감되었습니다.", embed=None, view=None)
+                    return
+                # 수정 화면을 채울 내 평가 한 건만 조회한다(회차 전체 조회는 인원이 많을수록 무겁다).
+                existing = await database.get_peer_evaluation(self.round_id, str(interaction.user.id), target_id)
+            except Exception as error:
+                log.warning("Peer-eval target load failed (%s)", type(error).__name__)
+                retry = self.embed()
+                retry.add_field(name="⚠️ 불러오지 못했습니다", value="잠시 후 팀원을 다시 눌러 주세요.", inline=False)
+                await interaction.edit_original_response(embed=retry, view=self)
+                return
         view = EvalStepView(self.bot, self.round_id, self.team, self.member,
                             target, self.teammates, existing, self.test)
-        await interaction.response.edit_message(embed=view.embed(), view=view)
+        if interaction.response.is_done():
+            await interaction.edit_original_response(embed=view.embed(), view=view)
+        else:
+            await interaction.response.edit_message(embed=view.embed(), view=view)
 
     def _make_target(self, target_id: str):
         async def callback(interaction: discord.Interaction) -> None:
@@ -665,9 +714,18 @@ async def render_hub(
     """평가 허브를 새 진행률로 렌더(신규 전송 또는 기존 메시지 수정)."""
     done: set[str] = set()
     if not test:
+        # 조회가 늦어도 3초 응답 제한에 걸리지 않도록 먼저 응답을 예약한다.
+        if not interaction.response.is_done():
+            await (interaction.response.defer() if edit
+                   else interaction.response.defer(ephemeral=True, thinking=True))
         done = await database.get_evaluated_target_ids(round_id, str(member.id))
     view = EvalHubView(bot, round_id, team, member, teammates, done, test, flash)
-    if edit:
+    if interaction.response.is_done():
+        if edit:
+            await interaction.edit_original_response(content=None, embed=view.embed(), view=view)
+        else:
+            await interaction.followup.send(embed=view.embed(), view=view, ephemeral=True)
+    elif edit:
         await interaction.response.edit_message(embed=view.embed(), view=view)
     else:
         await interaction.response.send_message(embed=view.embed(), view=view, ephemeral=True)
@@ -689,9 +747,11 @@ class PeerEvalPanelView(WorkspaceView):
     async def evaluate(
         self, interaction: discord.Interaction, button: discord.ui.Button
     ) -> None:
+        # 회차 조회가 늦어도 3초 응답 제한에 걸리지 않도록 먼저 응답을 예약한다.
+        await interaction.response.defer(ephemeral=True, thinking=True)
         round_row = await database.get_active_peer_round()
         if not round_row:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "현재 진행 중인 비밀평가가 없습니다.", ephemeral=True
             )
             return
@@ -699,20 +759,20 @@ class PeerEvalPanelView(WorkspaceView):
         member = interaction.user
         guild = interaction.guild
         if not isinstance(member, discord.Member) or guild is None:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "서버에서만 사용할 수 있습니다.", ephemeral=True
             )
             return
 
         if _is_staff(member):
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 "관리자·멘토는 평가 대상에서 제외되어 평가에 참여하지 않습니다.", ephemeral=True
             )
             return
 
         team = member_team(member)
         if not team:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 embed=discord.Embed(
                     title="팀 정보를 찾을 수 없습니다",
                     description=(
@@ -727,7 +787,7 @@ class PeerEvalPanelView(WorkspaceView):
 
         teammates = [m for m in build_roster(guild).get(team, []) if m.id != member.id]
         if not teammates:
-            await interaction.response.send_message(
+            await interaction.followup.send(
                 f"**{team}**에 평가할 다른 팀원이 없습니다.", ephemeral=True
             )
             return

@@ -21,7 +21,7 @@ const pages: RolePage[] = [
   { id: 'videos', name: '강의 영상', description: '영상 업로드 · 변환 상태 확인 · 수강생에게 게시', icon: BookOpen },
   { id: 'attendance', name: '출결 관리', description: '담당 명단 · 출석 코드 발급 · 회차별 출결 정정', icon: CheckCheck },
   { id: 'teams', name: '팀 배정', description: '담당 수강생의 조 배정과 변경 이력을 확인하세요.', icon: Users },
-  { id: 'scores', name: '성적 관리', description: '담당 수강생의 평가항목과 점수를 관리하세요.', icon: ClipboardList },
+  { id: 'scores', name: '성적 관리', description: '담당 팀의 동료평가 결과를 팀별로 확인하세요.', icon: ClipboardList },
   { id: 'onboarding', name: '멘토 온보딩', description: '기본 정보 · Discord 참여 및 인증 · 업무 안내', icon: GraduationCap },
   { id: 'help', name: '도움말', description: '내 권한의 기능별 사용법 · 실제 화면 가이드 · PDF', icon: BookOpen },
 ]

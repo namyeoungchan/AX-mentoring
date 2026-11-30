@@ -391,6 +391,12 @@ app.get('/api/workspaces/:workspaceId/mentoring/export', async (req, res) => {
     res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `attachment; filename="mentoring.xlsx"; filename*=UTF-8''${encodeURIComponent(file.filename)}` })
         .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(file.body);
 });
+app.get('/api/workspaces/:workspaceId/peer-evaluations', async (req, res) => res.set('Cache-Control', 'private, no-store').json(await runtime.peerEvaluations.summary(req.workspaceId, req.query, req.account)));
+app.get('/api/workspaces/:workspaceId/peer-evaluations/export', async (req, res) => {
+    const file = await runtime.peerEvaluations.download(req.workspaceId, req.query, req.account);
+    res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `attachment; filename="peer-evaluations.xlsx"; filename*=UTF-8''${encodeURIComponent(file.filename)}` })
+        .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(file.body);
+});
 app.put('/api/workspaces/:workspaceId/mentoring/:bookingId/feedback/record', async (req, res) => res.json(await runtime.mentoringFeedback.saveRecord(req.workspaceId, req.params.bookingId, req.body, req.account)));
 app.get('/api/workspaces/:workspaceId/mentoring/:bookingId/feedback', async (req, res) => res.json(await runtime.mentoringFeedback.read(req.workspaceId, req.params.bookingId, req.account)));
 app.patch('/api/workspaces/:workspaceId/mentoring/:bookingId/feedback/:requestId/responses/:responseId', async (req, res) => res.json(await runtime.mentoringFeedback.edit(req.workspaceId, req.params.bookingId, req.params.requestId, req.params.responseId, req.body, req.account)));
